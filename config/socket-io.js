@@ -1,6 +1,7 @@
 const {Server} = require('socket.io');
 const sharedSession = require('express-socket.io-session');
 const Vote = require('../models/Vote');
+const {recordVotes} = require('../utilities/votes');
 
 module.exports = (httpServer, sessionMiddleware) => {
     const io = new Server(httpServer, {
@@ -316,17 +317,29 @@ module.exports = (httpServer, sessionMiddleware) => {
                 return;
             }
 
-            io.roomState.set(room, 'revealing');
-            console.log(`Collecting votes for room "${room}"`);
-            const votes = await getVotes(room);
-            console.log(votes);
-            // the room may have emptied out while we were waiting on the database
-            const participants = io.roomParticipants.get(room) || new Map();
-            for (const [userId] of participants) {
-                participants.set(userId, 'voting');
-            }
+            try {
+                io.roomState.set(room, 'revealing');
+                console.log(`Collecting votes for room "${room}"`);
+                const votes = await getVotes(room);
+                console.log(votes);
+                // the room may have emptied out while we were waiting on the database
+                const participants = io.roomParticipants.get(room) || new Map();
+                for (const [userId] of participants) {
+                    participants.set(userId, 'voting');
+                }
 
-            io.to(room).emit('voted', votes);
+                io.to(room).emit('voted', votes);
+
+                // keep a history of revealed rounds; a failure here shouldn't affect the room
+                try {
+                    await recordVotes(room, votes);
+                } catch (err) {
+                    console.error(`Error recording votes for room "${room}":`, err);
+                }
+            } catch (err) {
+                console.error('Error collecting votes:', err);
+                socket.emit('error', 'Server error.');
+            }
         });
 
         // Handle socket disconnection
