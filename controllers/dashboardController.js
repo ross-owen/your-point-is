@@ -50,7 +50,7 @@ async function createRoom(req, res) {
 
 async function validateCode(code) {
   try {
-    const room = await Room.findOne({ room_code: code });
+    const room = await Room.findOne({ roomCode: code });
     return room;
   } catch (error) {
     throw error;

@@ -1,6 +1,7 @@
 const {Server} = require('socket.io');
 const sharedSession = require('express-socket.io-session');
 const Vote = require('../models/Vote');
+const {recordVotes} = require('../utilities/votes');
 
 module.exports = (httpServer, sessionMiddleware) => {
     const io = new Server(httpServer, {
@@ -30,6 +31,20 @@ module.exports = (httpServer, sessionMiddleware) => {
         console.log(
             `Socket.IO: Raw connection. Socket ID: ${socket.id}, Session ID: ${socket.handshake.sessionID}`
         );
+
+        // Returns true if this socket has joined `room` and the server still tracks it.
+        // A client can send room events before (re)joining, e.g. a click that socket.io
+        // buffered while the server was restarting is sent before the `join_room` that
+        // follows the reconnect. Using an unknown room below would throw and take the
+        // whole server down, so reject the event instead.
+        const isInRoom = (room) => {
+            if (io.roomParticipants.has(room) && socket.rooms.has(room)) {
+                return true;
+            }
+            console.warn(`Socket ${socket.id} sent an event for room "${room}" without joining it.`);
+            socket.emit('error', 'Invalid room.');
+            return false;
+        };
 
         // Handle the "connect" event (fires on initial connect and any reconnect)
         socket.on('connect', () => {
@@ -145,6 +160,10 @@ module.exports = (httpServer, sessionMiddleware) => {
 
         // listen for a new round request from the room owner
         socket.on('new_round', (room) => {
+            if (!isInRoom(room)) {
+                return;
+            }
+
             io.roomState.set(room, 'voting');
             
             const {userId, displayName} = socket.data;
@@ -249,13 +268,21 @@ module.exports = (httpServer, sessionMiddleware) => {
 
         // listen for a pass vote
         socket.on('pass_vote', async (data) => {
-            const {room, vote} = data;
+            const {room, vote} = data || {};
+            if (!isInRoom(room)) {
+                return;
+            }
+
             const {userId, displayName} = socket.data;
             const sessionId = socket.handshake.sessionID;
 
             let remove = true;
             // set the status to voting temporarily to reset any voted cards
             await saveVote(room, sessionId, displayName, vote);
+            // the room may have emptied out while we were waiting on the database
+            if (!io.roomParticipants.has(room)) {
+                return;
+            }
             io.roomParticipants.get(room).set(userId, 'passing');
 
 
@@ -286,15 +313,33 @@ module.exports = (httpServer, sessionMiddleware) => {
 
         // listen for collect votes
         socket.on('collect_votes', async (room) => {
-            io.roomState.set(room, 'revealing');
-            console.log(`Collecting votes for room "${room}"`);
-            const votes = await getVotes(room);
-            console.log(votes);
-            for (const [userId] of io.roomParticipants.get(room)) {
-                io.roomParticipants.get(room).set(userId, 'voting');
+            if (!isInRoom(room)) {
+                return;
             }
 
-            io.to(room).emit('voted', votes);
+            try {
+                io.roomState.set(room, 'revealing');
+                console.log(`Collecting votes for room "${room}"`);
+                const votes = await getVotes(room);
+                console.log(votes);
+                // the room may have emptied out while we were waiting on the database
+                const participants = io.roomParticipants.get(room) || new Map();
+                for (const [userId] of participants) {
+                    participants.set(userId, 'voting');
+                }
+
+                io.to(room).emit('voted', votes);
+
+                // keep a history of revealed rounds; a failure here shouldn't affect the room
+                try {
+                    await recordVotes(room, votes);
+                } catch (err) {
+                    console.error(`Error recording votes for room "${room}":`, err);
+                }
+            } catch (err) {
+                console.error('Error collecting votes:', err);
+                socket.emit('error', 'Server error.');
+            }
         });
 
         // Handle socket disconnection

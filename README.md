@@ -22,3 +22,11 @@ Your Point Is? An agile story point estimator for refinements and iteration plan
 
 # production url
 - https://your-point-is.onrender.com/
+
+# vote history
+- each revealed round is saved with the `VotesList` model (room code, votes, average, date)
+- room owners can read a room's history, newest first, at `GET /api/room/{code}/votes`
+- deleting a room also deletes its history
+
+# tests
+- `npm test` (uses the built-in `node:test` runner, no database needed)

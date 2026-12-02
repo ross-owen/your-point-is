@@ -10,6 +10,13 @@ router.get(
   utilities.handleErrors(controller.getUserRooms)
 );
 
+router.get(
+  '/room/:code/votes',
+  ensureAuthenticated,
+  ensureOwnedRoom,
+  utilities.handleErrors(controller.getRoomVotes)
+);
+
 router.delete(
   '/room/:code',
   ensureAuthenticated,
